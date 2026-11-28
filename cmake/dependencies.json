@@ -1,7 +1,7 @@
 {
   "independent_dsp56300": {
     "source": "https://github.com/Weichwolf/dsp56300",
-    "revision": "29dfa5685b296ec372011f23ce3c0ce457e55214",
+    "revision": "2380498f1fc08e5afbb2b154a7da6d59c8f9a6e8",
     "license": "GPL-3.0-only"
   },
   "dsp56300_assembly_tool": {
