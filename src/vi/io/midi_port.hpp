@@ -73,6 +73,10 @@ public:
     render_origin_.store(origin, std::memory_order_release);
   }
 
+  void end_rendering() noexcept {
+    render_origin_.store(std::numeric_limits<std::uint64_t>::max(), std::memory_order_release);
+  }
+
   [[nodiscard]] bool rendering_at(std::uint64_t tick) const noexcept {
     return tick >= render_origin_.load(std::memory_order_acquire);
   }

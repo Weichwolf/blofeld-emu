@@ -5,6 +5,7 @@
 #include "display/publication.hpp"
 #include "dsp_placement.hpp"
 #include "io/midi_port.hpp"
+#include "io/pcm_output.hpp"
 #include "linux/jack/midi_queue.hpp"
 #include "midi/ump.hpp"
 #include "options.hpp"
@@ -263,6 +264,43 @@ std::uint64_t Live::arm_input(const std::uint64_t origin) {
   return tick_at(lead_);
 }
 
+std::size_t Live::quiet_threshold() const noexcept {
+  constexpr unsigned settled_seconds = 2;
+  return std::size_t{audio_.grants().rate} * settled_seconds;
+}
+
+void Live::leave_quiet() noexcept {
+  if (quiet_frames_ == quiet_threshold()) {
+    audio_.settled(false);
+    vm_->midi().end_rendering();
+  }
+  quiet_frames_ = 0;
+}
+
+void Live::track_quiet(const vi::PcmOutput::Block block) noexcept {
+  if (block.epoch != quiet_epoch_) {
+    quiet_epoch_ = block.epoch;
+    leave_quiet();
+  }
+  const bool quiet =
+      block.underruns == 0 && std::ranges::all_of(block.frames, [](const auto &frame) {
+        constexpr std::int32_t residue = 32;
+        return frame[0] >= -residue && frame[0] <= residue && frame[1] >= -residue &&
+               frame[1] <= residue;
+      });
+  if (!quiet || pending_ || phase_.load(std::memory_order_acquire) != Phase::playing) {
+    leave_quiet();
+    return;
+  }
+  const auto threshold = quiet_threshold();
+  if (quiet_frames_ == threshold || block.ticks.empty()) { return; }
+  quiet_frames_ = std::min(threshold, quiet_frames_ + block.frames.size());
+  if (quiet_frames_ == threshold) {
+    vm_->midi().begin_rendering(block.ticks.back());
+    audio_.settled(true);
+  }
+}
+
 void Live::attach_audio_source() {
   vm_->midi().audio_source({
       .owner = this,
@@ -283,6 +321,7 @@ bool Live::release_input(const AudioConsumer::InputGrant &grant, const std::uint
   for (;;) {
     if (!pending_) { pending_ = audio_.read_midi(captured); }
     if (!pending_) { break; }
+    leave_quiet();
     const auto requested = tick_at(pending_->timestamp + lead_);
     if (requested >= cutoff) { break; }
     const auto admission = port.stage_input(pending_->data(), requested);

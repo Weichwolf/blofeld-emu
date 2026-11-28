@@ -86,6 +86,9 @@ public:
   [[nodiscard]] std::uint64_t jack_xruns() const noexcept;
   // Frame zero starts the first live JACK cycle. The frontier starts the next cycle.
   [[nodiscard]] std::uint64_t midi_frontier() const noexcept;
+  // Producer-side pacing policy. Submission and the MIDI frontier stay exact.
+  void settled(bool quiet) noexcept;
+  [[nodiscard]] bool wait_for_cycle(std::uint64_t frontier, const std::stop_token &stop) noexcept;
   [[nodiscard]] std::optional<midi::Packet> read_midi(std::uint64_t before) noexcept;
   void write_midi(std::span<const std::uint8_t> message, std::uint64_t frame);
 #endif
