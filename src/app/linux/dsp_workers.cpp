@@ -25,6 +25,7 @@
 #include <jack/jack.h>
 #include <llvm-c/Core.h>
 #include <llvm-c/Types.h>
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/IR/Argument.h>
 #include <llvm/IR/Attributes.h>
@@ -713,32 +714,36 @@ void instrument_registers(llvm::Module &module, const std::int64_t register_star
 }
 
 void tag(llvm::Module &module) {
-  std::vector<llvm::LoadInst *> reads;
-  std::vector<llvm::StoreInst *> writes;
+  std::vector<std::pair<llvm::LoadInst *, bool>> reads;
+  std::vector<std::pair<llvm::StoreInst *, bool>> writes;
   for (auto &function : module) {
     for (auto &block : function) {
+      llvm::SmallPtrSet<const llvm::Value *, 32> seen;
       for (auto &operation : block) {
         if (auto *load = llvm::dyn_cast<llvm::LoadInst>(&operation);
             load != nullptr && load->isVolatile()) {
           check(load->getType()->isIntegerTy(32), "Direct DSP word read required");
-          reads.push_back(load);
+          reads.emplace_back(load, seen.insert(load->getPointerOperand()).second);
         }
         if (auto *store = llvm::dyn_cast<llvm::StoreInst>(&operation);
             store != nullptr && store->isVolatile()) {
           check(store->getValueOperand()->getType()->isIntegerTy(32),
                 "Direct DSP word store required");
-          writes.push_back(store);
+          writes.emplace_back(store, seen.insert(store->getPointerOperand()).second);
         }
       }
     }
   }
   auto *const recorder = emit_touched_page(module);
-  for (auto *load : reads) {
+  for (const auto [load, first] : reads) {
     llvm::IRBuilder<> builder(load->getNextNode());
     builder.SetCurrentDebugLocation(load->getDebugLoc());
     auto *plain = builder.CreateAnd(load, builder.getInt32(word_mask));
     load->replaceUsesWithIf(plain,
                             [plain](const llvm::Use &use) { return use.getUser() != plain; });
+    // An earlier access to the same SSA address in this block already
+    // tagged the word. Tags remain set until the worker collects the batch.
+    if (!first) { continue; }
     auto *flags = builder.CreateAnd(load, builder.getInt32(word_read | word_written));
     auto *first_touch = builder.CreateICmpEQ(flags, builder.getInt32(0));
     auto *record = llvm::SplitBlockAndInsertIfThen(first_touch, builder.GetInsertPoint(), false);
@@ -748,7 +753,7 @@ void tag(llvm::Module &module) {
     builder.CreateStore(builder.CreateOr(plain, metadata), load->getPointerOperand())
         ->setVolatile(true);
   }
-  for (auto *store : writes) {
+  for (const auto [store, first] : writes) {
     llvm::IRBuilder<> builder(store);
     builder.SetCurrentDebugLocation(store->getDebugLoc());
     auto *old = builder.CreateLoad(builder.getInt32Ty(), store->getPointerOperand());
@@ -756,7 +761,7 @@ void tag(llvm::Module &module) {
     auto *preserved = builder.CreateAnd(old, builder.getInt32(word_read));
     auto *word = builder.CreateAnd(store->getValueOperand(), builder.getInt32(word_mask));
     auto *metadata = builder.CreateOr(preserved, builder.getInt32(word_written));
-    builder.CreateCall(recorder, {store->getPointerOperand()});
+    if (first) { builder.CreateCall(recorder, {store->getPointerOperand()}); }
     store->setOperand(0, builder.CreateOr(word, metadata));
   }
   check(!writes.empty() && !reads.empty(), "Instrument actual original native RAM effects");
