@@ -6,6 +6,8 @@
 #include "dsp/foreground.hpp"
 #include "dsp/memory.hpp"
 
+#include <atomic>
+#include <cstdint>
 #include <dsp56300/core.hpp>
 #include <filesystem>
 #include <memory>
@@ -30,12 +32,16 @@ public:
                const std::filesystem::path &cache,
                host::aot::Preparation preparation);
   [[nodiscard]] vi::dsp::Foreground foreground() noexcept;
+
+  [[nodiscard]] std::atomic<std::uint64_t> &optional_work_cutoff() noexcept { return work_cutoff_; }
+
   static void playback_ready(void *context) noexcept;
   void exclude_dsp_core(const cpu_set_t &physical) noexcept;
 
 private:
   class Impl;
   vi::dsp::Memory::Storage storage_;
+  std::atomic<std::uint64_t> work_cutoff_{0};
   std::unique_ptr<Impl> impl_;
 };
 }

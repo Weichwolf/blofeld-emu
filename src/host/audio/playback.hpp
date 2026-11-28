@@ -7,6 +7,7 @@
 #if defined(__linux__)
 #include "midi/ump.hpp"
 
+#include <atomic>
 #include <pthread.h>
 #include <sched.h>
 #endif
@@ -63,6 +64,9 @@ public:
   };
 
   explicit Playback(unsigned rate, std::string_view name = "Virtual instrument");
+#if defined(__linux__)
+  Playback(unsigned rate, std::string_view name, std::atomic<std::uint64_t> &optional_work_cutoff);
+#endif
   ~Playback();
   Playback(const Playback &) = delete;
   Playback &operator=(const Playback &) = delete;

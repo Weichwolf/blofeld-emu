@@ -66,8 +66,11 @@ jack_port_t *port(jack_client_t *client, const char *name, const char *type, uns
 struct Playback::Impl {
   static_assert(std::atomic<bool>::is_always_lock_free);
   static_assert(std::atomic<const char *>::is_always_lock_free);
+  static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
 
-  Impl(const unsigned rate, const std::string_view name)
+  Impl(const unsigned rate,
+       const std::string_view name,
+       std::atomic<std::uint64_t> *const work_cutoff = nullptr)
       : client(open(rate, name), jack_client_close),
         block(quantum(client.get(), rate)),
         pcm(2 * block),
@@ -79,7 +82,8 @@ struct Playback::Impl {
                .position_history_frames = {},
                .maximum_position_uncertainty_ns = {},
                .sink = jack_get_client_name(client.get()),
-               .sink_format = "JACK float32 stereo"} {
+               .sink_format = "JACK float32 stereo"},
+        optional_work_cutoff(work_cutoff) {
     left = port(client.get(), "audio_l", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput);
     right = port(client.get(), "audio_r", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput);
     input = port(client.get(), "midi_in", JACK_DEFAULT_MIDI_TYPE, JackPortIsInput);
@@ -103,6 +107,7 @@ struct Playback::Impl {
   void stop() noexcept {
     if (!closed.exchange(true, std::memory_order_acq_rel)) {
       static_cast<void>(jack_deactivate(client.get()));
+      clear_work_cutoff();
       client.reset();
     }
   }
@@ -127,6 +132,7 @@ struct Playback::Impl {
     if (!self.closed.load(std::memory_order_acquire) &&
         self.frontier.load(std::memory_order_relaxed) != 0) {
       self.jack_xruns.fetch_add(1, std::memory_order_relaxed);
+      self.clear_work_cutoff();
     }
     return 0;
   }
@@ -190,6 +196,31 @@ struct Playback::Impl {
   }
 #endif
 
+  void clear_work_cutoff() const noexcept {
+    if (optional_work_cutoff != nullptr) {
+      optional_work_cutoff->store(0, std::memory_order_relaxed);
+    }
+  }
+
+  void publish_work_cutoff(const jack_nframes_t current) const noexcept {
+    if (optional_work_cutoff == nullptr) { return; }
+    jack_nframes_t position{};
+    jack_time_t start{};
+    jack_time_t next{};
+    float period{};
+    if (jack_get_cycle_times(client.get(), &position, &start, &next, &period) != 0 ||
+        position != current || next <= start) {
+      clear_work_cutoff();
+      return;
+    }
+    // Complete queued periods cover subsequent reads. Keep half a period for
+    // an early callback. This forecast is used only for optional worker work.
+    const auto interval = next - start;
+    const auto covered = pcm.queued() / block;
+    const auto guarded_next = next - (interval / 2);
+    optional_work_cutoff->store(guarded_next + (covered * interval), std::memory_order_relaxed);
+  }
+
   void cycle(const jack_nframes_t frames) noexcept {
     const std::span l(static_cast<float *>(jack_port_get_buffer(left, frames)), frames);
     const std::span r(static_cast<float *>(jack_port_get_buffer(right, frames)), frames);
@@ -201,6 +232,7 @@ struct Playback::Impl {
     jack_midi_clear_buffer(midi);
     if (frames != block) { fail("JACK server buffer size changed"); }
     if (resetting.load(std::memory_order_acquire)) {
+      clear_work_cutoff();
       pcm.discard();
       primed = false;
       late_frames = 0;
@@ -208,6 +240,7 @@ struct Playback::Impl {
     }
     if (closed.load(std::memory_order_acquire) ||
         error.load(std::memory_order_relaxed) != nullptr) {
+      clear_work_cutoff();
       silence();
       return;
     }
@@ -218,6 +251,7 @@ struct Playback::Impl {
       const auto elapsed = current - previous_cycle.value_or(current - frames);
       // JACK can repeat a cycle position while recovering from an xrun.
       if (elapsed == 0) {
+        clear_work_cutoff();
         silence();
         return;
       }
@@ -235,7 +269,12 @@ struct Playback::Impl {
       const auto copied = pcm.render(l, r, &late_frames);
 #endif
       submitted.fetch_add(copied, std::memory_order_relaxed);
-      if (copied != frames) { underruns.fetch_add(1, std::memory_order_relaxed); }
+      if (copied != frames) {
+        underruns.fetch_add(1, std::memory_order_relaxed);
+        clear_work_cutoff();
+      } else {
+        publish_work_cutoff(*previous_cycle);
+      }
     } else {
       silence();
       if (frame == 0) { return; }
@@ -251,6 +290,7 @@ struct Playback::Impl {
   const std::size_t block;
   RenderBuffer pcm;
   const Grants grants;
+  std::atomic<std::uint64_t> *const optional_work_cutoff;
 #if defined(BLOFELD_JACK_DEADLINE_TRACE)
   const std::unique_ptr<DeadlineCapture> capture = DeadlineCapture::open();
 #endif
@@ -267,6 +307,11 @@ struct Playback::Impl {
 
 Playback::Playback(const unsigned rate, const std::string_view name)
     : impl_(std::make_unique<Impl>(rate, name)) {}
+
+Playback::Playback(const unsigned rate,
+                   const std::string_view name,
+                   std::atomic<std::uint64_t> &optional_work_cutoff)
+    : impl_(std::make_unique<Impl>(rate, name, &optional_work_cutoff)) {}
 
 Playback::~Playback() = default;
 

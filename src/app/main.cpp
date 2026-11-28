@@ -42,6 +42,8 @@
 #include <utility>
 
 namespace {
+constexpr unsigned sample_rate = 44100;
+
 void commit_storage(const std::filesystem::path &path,
                     const std::span<const std::uint8_t> bytes,
                     const blofeld::host::FileRevision &revision) {
@@ -132,15 +134,17 @@ int main(const int argc, char **argv) try {
                               ready);
     return render.run(vm, signals, launched);
   }
-  constexpr unsigned sample_rate = 44100;
   const auto display_path = blofeld::host::runtime_home() / "blofeld-emu";
   std::filesystem::create_directories(display_path);
   blofeld::app::DisplayPublication display(display_path);
   std::cerr << "Display: " << display_path << '\n';
+#if defined(BLOFELD_FOREGROUND_WORKERS)
+  blofeld::host::audio::Playback audio(sample_rate, "blofeld-emu", workers.optional_work_cutoff());
+  blofeld::app::Live live(audio, display, options);
+  live.dsp_workers(&workers);
+#else
   blofeld::host::audio::Playback audio(sample_rate, "blofeld-emu");
   blofeld::app::Live live(audio, display, options);
-#if defined(BLOFELD_FOREGROUND_WORKERS)
-  live.dsp_workers(&workers);
 #endif
   blofeld::vi::VmContext vm(std::move(image),
                             std::move(boot),
