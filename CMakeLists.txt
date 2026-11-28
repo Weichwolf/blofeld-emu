@@ -242,7 +242,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
   file(SHA256 "${blofeld_foreground_worker}" blofeld_foreground_pipeline)
   target_sources(blofeld_app_live PRIVATE "${blofeld_foreground_worker}")
   target_include_directories(blofeld_app_live SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
-  target_link_libraries(blofeld_app_live PRIVATE blofeld_app_memory LLVM)
+  target_link_libraries(blofeld_app_live PRIVATE blofeld_app_memory LLVM PkgConfig::JACK)
   target_compile_definitions(blofeld_app_live PUBLIC BLOFELD_FOREGROUND_WORKERS)
   set_source_files_properties("${blofeld_foreground_worker}" PROPERTIES
     COMPILE_DEFINITIONS "BLOFELD_FOREGROUND_PIPELINE=\"${blofeld_foreground_pipeline}\"")

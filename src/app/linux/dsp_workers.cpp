@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <jack/jack.h>
 #include <llvm-c/Core.h>
 #include <llvm-c/Types.h>
 #include <llvm/ADT/SmallVector.h>
@@ -1324,7 +1325,8 @@ public:
   Impl(const WorkerPartition &partition,
        const NativeImage &prepared,
        vi::dsp::BootRom boot,
-       vi::dsp::Memory::Storage storage);
+       vi::dsp::Memory::Storage storage,
+       const std::atomic<std::uint64_t> &work_cutoff);
 
   void playback_ready() noexcept { playable_.store(true, std::memory_order_release); }
 
@@ -1524,7 +1526,8 @@ private:
           auto &voice = *voices_[j];
           voice.seed_job(job.slot, job.seed);
           voice.prepare(line_epochs_, page_epochs_, job.short_credit, job.short_ready, [&] {
-            return passed_slot_.load(std::memory_order_relaxed) <= job.slot;
+            return passed_slot_.load(std::memory_order_relaxed) <= job.slot &&
+                   (!job.short_ready.load(std::memory_order_relaxed) || before_work_cutoff());
           });
           job.ready.store(voice.usable(), std::memory_order_release);
         } catch (...) {
@@ -1538,6 +1541,11 @@ private:
         state_.store(done, std::memory_order_release);
       }
     }
+  }
+
+  [[nodiscard]] bool before_work_cutoff() const noexcept {
+    const auto cutoff = work_cutoff_.load(std::memory_order_relaxed);
+    return cutoff == 0 || ::jack_get_time() < cutoff;
   }
 
   struct Candidate {
@@ -1701,6 +1709,7 @@ private:
   std::array<PrefixWindow, geometry::capacity> prefix_windows_{};
   const std::span<Word> canonical_ram_;
   const std::span<const Word> canonical_x_;
+  const std::atomic<std::uint64_t> &work_cutoff_;
   std::atomic<bool> playable_{false};
   std::vector<Word> boot_main_, boot_eeprom_;
   blofeld::vi::dsp::BootRom rom_;
@@ -1755,9 +1764,11 @@ private:
 DspWorkers::Impl::Impl(const WorkerPartition &partition,
                        const NativeImage &prepared,
                        const vi::dsp::BootRom boot,
-                       const vi::dsp::Memory::Storage storage)
+                       const vi::dsp::Memory::Storage storage,
+                       const std::atomic<std::uint64_t> &work_cutoff)
     : canonical_ram_(storage.physical),
       canonical_x_(storage.mappings[geometry::voice_mapping].views[1].read.data),
+      work_cutoff_(work_cutoff),
       boot_main_(boot.main.begin(), boot.main.end()),
       boot_eeprom_(boot.eeprom.begin(), boot.eeprom.end()),
       rom_({.main = boot_main_, .eeprom = boot_eeprom_}),
@@ -1817,7 +1828,7 @@ void DspWorkers::prepare(const CodeImage image,
   check(storage_.physical.size() == words && index < storage_.mappings.size() &&
             storage_.mappings[index].views[1].read.data.size() == address_words,
         "The foreground worker requires direct, borrowed DSP RAM");
-  impl_ = std::make_unique<Impl>(selection, prepared, boot, storage_);
+  impl_ = std::make_unique<Impl>(selection, prepared, boot, storage_, work_cutoff_);
 }
 
 vi::dsp::Foreground DspWorkers::foreground() noexcept {
