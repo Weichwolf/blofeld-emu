@@ -52,6 +52,7 @@ public:
     bool (*refill)(void *, std::uint64_t, const std::stop_token &) = nullptr;
     void (*before_mcu_wait)(void *, std::uint64_t) noexcept = nullptr;
     bool (*before_checkpoint_wait)(void *, CheckpointWait) noexcept = nullptr;
+    bool fold_idle_reads = false;
   };
 
   void audio_source(AudioSource source) noexcept { audio_source_ = source; }
@@ -64,6 +65,8 @@ public:
 
   [[nodiscard]] bool audio_driven() const noexcept { return input_mode_ == InputMode::audio; }
 
+  [[nodiscard]] bool fold_idle_reads() const noexcept { return audio_source_.fold_idle_reads; }
+
   [[nodiscard]] bool before_checkpoint_wait(const CheckpointWait wait) const noexcept {
     return audio_source_.before_checkpoint_wait != nullptr &&
            audio_source_.before_checkpoint_wait(audio_source_.owner, wait);
@@ -71,6 +74,10 @@ public:
 
   void begin_rendering(std::uint64_t origin) noexcept {
     render_origin_.store(origin, std::memory_order_release);
+  }
+
+  void end_rendering() noexcept {
+    render_origin_.store(std::numeric_limits<std::uint64_t>::max(), std::memory_order_release);
   }
 
   [[nodiscard]] bool rendering_at(std::uint64_t tick) const noexcept {

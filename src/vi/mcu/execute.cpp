@@ -18,6 +18,7 @@
 #include "mcu/devices.hpp"
 #include "mcu/io.hpp"
 #include "mcu/memory.hpp"
+#include "mcu/output.hpp"
 #include "mcu/program.hpp"
 #include "mcu/speculation.hpp"
 #include "mcu/timer.hpp"
@@ -280,6 +281,14 @@ ExecutionReport execute(FlashImage &image,
         coupling == nullptr ? display : nullptr,
         peer);
   auto callbacks = io.callbacks();
+  if (coupling != nullptr) {
+    callbacks.read_repeated =
+        [](void *, const cpu12::RepeatedByteRead access, std::uint8_t &value) noexcept {
+          const auto *const output = Output::current();
+          auto *const owner = output == nullptr ? nullptr : output->speculation();
+          return owner != nullptr && owner->read_repeated(access, value);
+        };
+  }
   cpu12::Core core(cpu12::Memory::mapped(grants), &callbacks);
   io.bind(core);
   if (display != nullptr) { io.capture_display(*display); }

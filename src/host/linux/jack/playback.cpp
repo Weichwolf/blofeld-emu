@@ -14,10 +14,12 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <jack/jack.h>
 #include <jack/midiport.h>
 #include <jack/types.h>
 #include <limits>
+#include <linux/futex.h>
 #include <memory>
 #include <optional>
 #include <pthread.h>
@@ -27,13 +29,16 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <sys/syscall.h>
 #include <thread>
+#include <unistd.h>
 
 namespace blofeld::host::audio {
 namespace {
 constexpr auto poll = std::chrono::microseconds(25);
 constexpr unsigned maximum_rate = 384000;
 constexpr unsigned periods_per_second_minimum = 100;
+constexpr auto nanoseconds_per_second = std::int64_t{1000000000};
 
 jack_client_t *open(const unsigned rate, const std::string_view name) {
   if (rate == 0 || rate > maximum_rate) { throw std::invalid_argument("Invalid JACK sample rate"); }
@@ -67,6 +72,7 @@ struct Playback::Impl {
   static_assert(std::atomic<bool>::is_always_lock_free);
   static_assert(std::atomic<const char *>::is_always_lock_free);
   static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+  static_assert(std::atomic_ref<std::uint32_t>::is_always_lock_free);
 
   Impl(const unsigned rate,
        const std::string_view name,
@@ -108,6 +114,7 @@ struct Playback::Impl {
     if (!closed.exchange(true, std::memory_order_acq_rel)) {
       static_cast<void>(jack_deactivate(client.get()));
       clear_work_cutoff();
+      wake_writer();
       client.reset();
     }
   }
@@ -221,6 +228,28 @@ struct Playback::Impl {
     optional_work_cutoff->store(guarded_next + (covered * interval), std::memory_order_relaxed);
   }
 
+  void wake_writer() noexcept {
+    std::atomic_ref(cycle_sequence).fetch_add(1, std::memory_order_seq_cst);
+    if (writer_waiting.load(std::memory_order_seq_cst)) {
+      static_cast<void>(::syscall(SYS_futex, &cycle_sequence, FUTEX_WAKE_PRIVATE, 1));
+    }
+  }
+
+  void wait_for_cycle(const std::uint64_t after, const std::stop_token &stop) noexcept {
+    const auto observed = std::atomic_ref(cycle_sequence).load(std::memory_order_seq_cst);
+    writer_waiting.store(true, std::memory_order_seq_cst);
+    // A callback either publishes its frontier before this recheck or changes the
+    // sequence before or during the futex wait. Bound a missing callback to one period.
+    if (frontier.load(std::memory_order_acquire) == after &&
+        !closed.load(std::memory_order_acquire) && !stop.stop_requested()) {
+      const auto period = (static_cast<std::int64_t>(block) * nanoseconds_per_second) / grants.rate;
+      const timespec timeout{.tv_sec = 0, .tv_nsec = static_cast<long>(period)};
+      static_cast<void>(
+          ::syscall(SYS_futex, &cycle_sequence, FUTEX_WAIT_PRIVATE, observed, &timeout));
+    }
+    writer_waiting.store(false, std::memory_order_seq_cst);
+  }
+
   void cycle(const jack_nframes_t frames) noexcept {
     const std::span l(static_cast<float *>(jack_port_get_buffer(left, frames)), frames);
     const std::span r(static_cast<float *>(jack_port_get_buffer(right, frames)), frames);
@@ -284,6 +313,7 @@ struct Playback::Impl {
     frame += frames;
     // The DSP can now advance through this cycle's input, including empty cycles.
     frontier.store(frame, std::memory_order_release);
+    wake_writer();
   }
 
   std::unique_ptr<jack_client_t, decltype(&jack_client_close)> client;
@@ -299,10 +329,12 @@ struct Playback::Impl {
   std::atomic<bool> closed{false}, resetting{false};
   std::atomic<const char *> error{nullptr};
   std::atomic<std::uint64_t> frontier{0}, submitted{0}, underruns{0}, jack_xruns{0};
+  alignas(std::atomic_ref<std::uint32_t>::required_alignment) std::uint32_t cycle_sequence = 0;
+  std::atomic<bool> writer_waiting{false};
   std::optional<jack_nframes_t> previous_cycle;
   std::uint64_t frame = 0;
   std::size_t late_frames = 0;
-  bool primed = false;
+  bool primed = false, settled = false;
 };
 
 Playback::Playback(const unsigned rate, const std::string_view name)
@@ -344,7 +376,14 @@ bool Playback::write(std::span<const Frame> frames, const std::stop_token &stop)
     if (impl_->capture) { impl_->capture->published(consumed); }
 #endif
     frames = frames.subspan(consumed);
-    if (consumed == 0) { std::this_thread::sleep_for(poll); }
+    if (consumed == 0) {
+      const auto frontier = midi_frontier();
+      if (!impl_->settled || frontier == 0) {
+        std::this_thread::sleep_for(poll);
+      } else if (impl_->pcm.queued() == impl_->pcm.capacity()) {
+        impl_->wait_for_cycle(frontier, stop);
+      }
+    }
   }
   return true;
 }
@@ -416,6 +455,16 @@ std::uint64_t Playback::jack_xruns() const noexcept {
 
 std::uint64_t Playback::midi_frontier() const noexcept {
   return impl_->frontier.load(std::memory_order_acquire);
+}
+
+void Playback::settled(const bool quiet) noexcept {
+  impl_->settled = quiet;
+}
+
+bool Playback::wait_for_cycle(const std::uint64_t frontier, const std::stop_token &stop) noexcept {
+  if (frontier == 0 || !impl_->settled) { return false; }
+  impl_->wait_for_cycle(frontier, stop);
+  return true;
 }
 
 std::optional<midi::Packet> Playback::read_midi(const std::uint64_t before) noexcept {

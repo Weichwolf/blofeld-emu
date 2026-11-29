@@ -59,6 +59,9 @@ vi::PcmOutput Live::output() noexcept {
             if (!block.ticks.empty() && !port.prepare_audio(block.ticks.back(), stop)) {
               return false;
             }
+#if defined(__linux__)
+            live.track_quiet(block);
+#endif
             const auto output = live.consumer_.output();
             return output.write(output.owner, block, stop);
           },
@@ -127,8 +130,14 @@ bool Live::refill(const std::uint64_t required, const std::stop_token &stop) {
     if (const auto known = port.input_limit(); known && *known > required) { return true; }
     audio_.check();
     const auto transfer = phase_.load(std::memory_order_acquire) == Phase::arming;
+#if defined(__linux__)
+    const auto frontier = audio_.midi_frontier();
+#endif
     const auto grant = transfer ? std::nullopt : consumer_.input_grant(audio_.status());
     if (grant && grant->exclusive > required && release_input(*grant, required)) { return true; }
+#if defined(__linux__)
+    if (!transfer && audio_.wait_for_cycle(frontier, stop)) { continue; }
+#endif
     std::this_thread::sleep_for(input_poll);
   }
   return false;

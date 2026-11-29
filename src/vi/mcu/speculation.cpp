@@ -4,8 +4,6 @@
 #if defined(BLOFELD_CENSUS)
 #include "census.hpp"
 #include "mcu/state_probe.hpp"
-
-#include <array>
 #endif
 
 #include "display/state.hpp"
@@ -22,8 +20,10 @@
 #include "mcu/io.hpp"
 #include "mcu/memory.hpp"
 #include "mcu/output.hpp"
+#include "mcu/ports.hpp"
 #include "mcu/program.hpp"
 
+#include <array>
 #include <cpu12/core.hpp>
 #include <cpu12/memory.hpp>
 #include <cstddef>
@@ -252,6 +252,77 @@ std::optional<std::uint64_t> Speculation::pending_irq() noexcept {
     }
   }
   return sample_input(Epoch::Signal::generation, time);
+}
+
+bool Speculation::read_repeated(const cpu12::RepeatedByteRead access,
+                                std::uint8_t &value) noexcept {
+  if (access.address != Io::peer_q_data || access.count < 2 || access.stride == 0 || !active_ ||
+      !midi_.fold_idle_reads() || replaying_ || state_.reset.held || state_.reply ||
+      !state_.ready || action_ != Action::run || epoch_.atomic() || !io_.local_input_bank() ||
+      memory_.locate(access.address) !=
+          Location{.space = Space::registers, .offset = Io::peer_q_data}) {
+    return false;
+  }
+  const auto first = ticks();
+  if (!midi_.rendering_at(first) || first == std::numeric_limits<std::uint64_t>::max() || !poll() ||
+      history_.last_input() > first || pending_irq() || !poll() || epoch_.yield() ||
+      action_ != Action::run || history_.last_input() > first) {
+    return false;
+  }
+  constexpr auto limit = std::numeric_limits<std::uint64_t>::max();
+  const auto begin = core_.progress().estimated_cycles;
+  const auto span = std::uint64_t{access.count} * access.stride;
+  if (devices_.idle > limit - begin || span > limit - begin - devices_.idle) { return false; }
+  const auto completion = begin + devices_.idle + span;
+  auto projected = devices_.clock;
+  if (!projected.advance(completion - access.stride)) { return false; }
+  const auto last = projected.ticks();
+  if (!projected.advance(completion)) { return false; }
+  const auto through = projected.ticks();
+  MidiPort::Event incoming;
+  // The last branch still executes after the last port read.
+  if (through >= midi_.input_knowledge() || (midi(incoming) && incoming.ticks <= through)) {
+    return false;
+  }
+
+  constexpr auto pin_mask = byte_mask | (byte_mask << known_shift) | (byte_mask << direction_shift);
+  constexpr std::array dependencies{std::pair{Epoch::Signal::data, pin_mask},
+                                    std::pair{Epoch::Signal::interrupt, std::uint64_t{1}},
+                                    std::pair{Epoch::Signal::announce, ~std::uint64_t{0}},
+                                    std::pair{Epoch::Signal::generation, ~std::uint64_t{0}}};
+  std::array<Epoch::Read, dependencies.size()> reads{};
+  for (std::size_t index = 0; index < reads.size(); ++index) {
+    const auto [signal, mask] = dependencies[index];
+    const auto observed = history_.at(first, signal);
+    if (!observed) { return false; }
+    reads[index] = {.ticks = signal == Epoch::Signal::data ? last : through,
+                    .value = *observed,
+                    .mask = mask,
+                    .signal = signal};
+  }
+  const auto pin_data = reads.front().value;
+  if (((pin_data >> direction_shift) & byte_mask) != 0) { return false; }
+  const auto previous = io_.ports_.save();
+  io_.ports_.input(Port::q,
+                   {.mask = 0,
+                    .known = static_cast<std::uint8_t>(pin_data >> known_shift),
+                    .value = static_cast<std::uint8_t>(pin_data),
+                    .fallback_low = Io::all_bits});
+  if (!io_.ports_.read(access.address, value)) {
+    io_.ports_.restore(previous);
+    return false;
+  }
+  // Pin data is observed through the last read and IRQ sources through loop exit.
+  for (const auto read : reads) {
+    if (!epoch_.record(read)) {
+      io_.ports_.restore(previous);
+      core_.request_yield();
+      return false;
+    }
+  }
+  io_.panel_sampled_ = true;
+  coupling_.publish(effects_.entries(), last);
+  return true;
 }
 
 bool Speculation::irq(std::uint64_t &generation) noexcept {

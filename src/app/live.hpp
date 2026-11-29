@@ -71,7 +71,12 @@ private:
   void send_midi(const std::stop_token &stop);
   [[nodiscard]] std::uint64_t tick_at(std::uint64_t frame) const noexcept;
   [[nodiscard]] std::uint64_t frame_at(std::uint64_t tick) const noexcept;
+  void track_quiet(vi::PcmOutput::Block block) noexcept;
+  void leave_quiet() noexcept;
+  [[nodiscard]] std::size_t quiet_threshold() const noexcept;
   std::uint64_t origin_ = 0, lead_ = 0;
+  std::uint64_t quiet_epoch_ = 0;
+  std::size_t quiet_frames_ = 0;
   std::atomic<bool> midi_failed_{false};
 #endif
   void control();

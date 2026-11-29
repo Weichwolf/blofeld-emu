@@ -97,6 +97,8 @@ public:
 
   [[nodiscard]] Epoch::Error error() const noexcept { return error_; }
 
+  [[nodiscard]] std::uint64_t last_input() const noexcept { return source_; }
+
 private:
   bool fail(const Epoch::Error error) noexcept {
     if (error_ == Epoch::Error::none) { error_ = error; }

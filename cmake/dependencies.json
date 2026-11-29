@@ -23,7 +23,7 @@
   },
   "independent_cpu12": {
     "source": "https://github.com/Weichwolf/cpu12",
-    "revision": "1bbc491cadf42a32bc16aaf55c86d8d495a7fe27",
+    "revision": "5f909df4df6e07c5948b248183ae6653af613802",
     "license": "GPL-3.0-only"
   }
 }
