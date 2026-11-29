@@ -45,6 +45,7 @@ public:
   [[nodiscard]] bool cancelled() noexcept;
   [[nodiscard]] bool data(PeerPort::Sample &sample) noexcept;
   [[nodiscard]] bool read(std::uint8_t mask, std::uint64_t time, PeerPort::Sample &sample) noexcept;
+  [[nodiscard]] bool read_repeated(cpu12::RepeatedByteRead access, std::uint8_t &value) noexcept;
   [[nodiscard]] bool irq(std::uint64_t &generation) noexcept;
   [[nodiscard]] bool mode(bool selected, bool wait, Shi::Mode &mode) noexcept;
   [[nodiscard]] bool await_midi(std::uint64_t time) noexcept;

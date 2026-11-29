@@ -265,7 +265,7 @@ std::uint64_t Live::arm_input(const std::uint64_t origin) {
 }
 
 std::size_t Live::quiet_threshold() const noexcept {
-  constexpr unsigned settled_seconds = 2;
+  constexpr unsigned settled_seconds = 4;
   return std::size_t{audio_.grants().rate} * settled_seconds;
 }
 
@@ -308,6 +308,7 @@ void Live::attach_audio_source() {
           [](void *owner, const std::uint64_t tick, const std::stop_token &stop) {
             return static_cast<Live *>(owner)->refill(tick, stop);
           },
+      .fold_idle_reads = true,
   });
 }
 

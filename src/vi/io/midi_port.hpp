@@ -52,6 +52,7 @@ public:
     bool (*refill)(void *, std::uint64_t, const std::stop_token &) = nullptr;
     void (*before_mcu_wait)(void *, std::uint64_t) noexcept = nullptr;
     bool (*before_checkpoint_wait)(void *, CheckpointWait) noexcept = nullptr;
+    bool fold_idle_reads = false;
   };
 
   void audio_source(AudioSource source) noexcept { audio_source_ = source; }
@@ -63,6 +64,8 @@ public:
   }
 
   [[nodiscard]] bool audio_driven() const noexcept { return input_mode_ == InputMode::audio; }
+
+  [[nodiscard]] bool fold_idle_reads() const noexcept { return audio_source_.fold_idle_reads; }
 
   [[nodiscard]] bool before_checkpoint_wait(const CheckpointWait wait) const noexcept {
     return audio_source_.before_checkpoint_wait != nullptr &&
