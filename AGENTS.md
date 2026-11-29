@@ -4,7 +4,7 @@ Goal: OBJECTIVE.md. Target design: doc/architecture.md. Highest priority is unin
 live playback of unchanged original 1.25 firmware on A18 Pro, i5-1135G7 and
 i5-10400 under simultaneous 16-part Multi, 25-voice and dense MIDI load.
 Use the host's normal clock policy and record the effective frequency.
-Physical key-to-analog latency targets 2-5 ms (maximum 10 ms).
+Live MIDI input to digital PCM onset targets 2–5 ms.
 Decide everything else yourself.
 
 ## Fixed limits

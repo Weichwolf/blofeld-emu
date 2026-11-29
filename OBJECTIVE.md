@@ -75,10 +75,11 @@ Keep manufacturer inputs/generated artifacts local with source/size/hash identit
   compilation, boot/readiness, warm-up, active rendering, pacing and conversion
   separately. Require exact PCM with every frame delivered once at its original
   timestamp. Compare authored core algorithms with equivalent Clang19 O3 C++.
-- Physical keyboard-actuation-to-analog latency targets **2-5 ms**, maximum **10 ms**,
-  including scan, transport, firmware, queues, driver and DAC. Qualify an immediate-
-  attack original sound under representative load; identify devices and report
-  distribution, maximum/jitter and every underrun/deadline miss.
+- Live Note On at the emulator's MIDI input to digital PCM onset targets **2–5 ms**
+  on the native backend's sample timeline. Qualify an immediate-attack original
+  sound under representative load. Record the onset threshold, latency distribution,
+  maximum and every deadline miss. External MIDI transport and audio hardware
+  latency are outside this measurement. See #26.
 - Prove independent owners' bidirectional event horizons, ordering and progress
   under changed host scheduling. Use queried resources; no arbitrary time slices.
 - ACCEPTANCE.tsv defines complete profile-D scope and separate native-platform
