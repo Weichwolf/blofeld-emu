@@ -66,7 +66,12 @@ void validate_symbols(LLVMModuleRef module, const Imports &imports) {
         (LLVMIsAInstruction(value) != nullptr && LLVMGetInstructionOpcode(value) == LLVMIntToPtr);
     if (cast) {
       auto *address = LLVMGetOperand(value, 0);
-      if (LLVMIsConstant(address) != 0 && LLVMIsNull(address) == 0) {
+      // libc++ can emit small alignment-sized sentinels (for example inttoptr 16 for an
+      // empty container). Nothing is mapped in the first page, so those are not host
+      // addresses.
+      const bool sentinel = LLVMIsAConstantInt(address) != nullptr &&
+                            LLVMConstIntGetZExtValue(address) < 4096;
+      if (LLVMIsConstant(address) != 0 && LLVMIsNull(address) == 0 && !sentinel) {
         throw std::invalid_argument("AOT input embeds an absolute host pointer");
       }
     }
