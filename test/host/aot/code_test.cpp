@@ -775,17 +775,31 @@ void contracts() {
                 LLVMGetModuleContext(module), key.data(), key.size(), value.data(), value.size()));
       },
       "unknown target feature");
+  const auto add_pointer = [](LLVMModuleRef module, LLVMValueRef address) {
+    auto *pointer = LLVMPointerTypeInContext(LLVMGetModuleContext(module), 0);
+    auto *global = LLVMAddGlobal(module, pointer, "absolute_pointer");
+    LLVMSetInitializer(global, LLVMConstIntToPtr(address, pointer));
+  };
+  const auto with_address = [&](const std::uint64_t address) {
+    return [&, address](LLVMModuleRef module) {
+      add_pointer(module,
+                  LLVMConstInt(LLVMInt64TypeInContext(LLVMGetModuleContext(module)), address, 0));
+    };
+  };
+  malformed(with_address(4096), "absolute host pointer");
   malformed(
-      [](LLVMModuleRef module) {
-        auto *context = LLVMGetModuleContext(module);
-        auto *pointer = LLVMPointerTypeInContext(context, 0);
-        auto *global = LLVMAddGlobal(module, pointer, "absolute_pointer");
-        constexpr std::uint64_t address = 0x12345678;
-        LLVMSetInitializer(
-            global,
-            LLVMConstIntToPtr(LLVMConstInt(LLVMInt64TypeInContext(context), address, 0), pointer));
+      [&](LLVMModuleRef module) {
+        constexpr std::array<std::uint64_t, 2> words{16, 1};
+        auto *type = LLVMIntTypeInContext(LLVMGetModuleContext(module), 128);
+        add_pointer(module, LLVMConstIntOfArbitraryPrecision(type, words.size(), words.data()));
       },
       "absolute host pointer");
+#if defined(__APPLE__)
+  inputs.host = change(original, with_address(16));
+  const Code sentinel(inputs.modules());
+#else
+  malformed(with_address(16), "absolute host pointer");
+#endif
 }
 
 void aggregate_contracts() {
