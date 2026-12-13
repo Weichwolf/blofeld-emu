@@ -50,6 +50,21 @@ void commit_storage(const std::filesystem::path &path,
   const blofeld::host::Directory directory(std::filesystem::canonical(path.parent_path()));
   directory.commit(path.filename().native(), bytes, revision);
 }
+
+#if defined(BLOFELD_FOREGROUND_WORKERS)
+blofeld::app::aot::PrepareForeground
+prepare_foreground(blofeld::app::DspWorkers &workers,
+                   const dsp56300::CompileOptions::MemoryMode mode,
+                   const blofeld::host::aot::Preparation preparation) {
+  if (mode != dsp56300::CompileOptions::MemoryMode::direct) { return {}; }
+  return [&workers, preparation](const dsp56300::CodeImage source,
+                                 const blofeld::vi::dsp::BootRom rom,
+                                 const llvm::json::Object &plan,
+                                 const std::filesystem::path &cache) {
+    workers.prepare(source, rom, plan, cache, preparation);
+  };
+}
+#endif
 }
 
 int main(const int argc, char **argv) try {
@@ -68,17 +83,11 @@ int main(const int argc, char **argv) try {
           ? std::make_unique<blofeld::app::DspMemory>(blofeld::vi::dsp::BootRom::document(boot))
           : nullptr;
   const auto dsp_storage = memory ? memory->storage() : blofeld::vi::dsp::Memory::Storage{};
-  blofeld::app::aot::PrepareForeground foreground;
 #if defined(BLOFELD_FOREGROUND_WORKERS)
   blofeld::app::DspWorkers workers(dsp_storage);
-  if (mode == dsp56300::CompileOptions::MemoryMode::direct) {
-    foreground = [&workers, preparation](const dsp56300::CodeImage source,
-                                         const blofeld::vi::dsp::BootRom rom,
-                                         const llvm::json::Object &plan,
-                                         const std::filesystem::path &cache) {
-      workers.prepare(source, rom, plan, cache, preparation);
-    };
-  }
+  const auto foreground = prepare_foreground(workers, mode, preparation);
+#else
+  const blofeld::app::aot::PrepareForeground foreground;
 #endif
   blofeld::host::FileRevision media_revision;
   std::future<std::unique_ptr<blofeld::vi::MediaImage>> media_input;
@@ -112,11 +121,12 @@ int main(const int argc, char **argv) try {
   auto image =
       std::make_unique<blofeld::vi::FlashImage>(blofeld::vi::FlashImage::decode(device_state));
   auto media = media_input.get();
-  blofeld::vi::dsp::Foreground worker;
-  blofeld::vi::VmContext::PlaybackReady ready = nullptr;
 #if defined(BLOFELD_FOREGROUND_WORKERS)
-  worker = workers.foreground();
-  ready = blofeld::app::DspWorkers::playback_ready;
+  const auto worker = workers.foreground();
+  const auto ready = blofeld::app::DspWorkers::playback_ready;
+#else
+  const blofeld::vi::dsp::Foreground worker;
+  constexpr blofeld::vi::VmContext::PlaybackReady ready = nullptr;
 #endif
   const blofeld::host::memory::Faults faults(dsp56300::Core::host_fault);
   if (offline) {

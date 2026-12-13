@@ -31,7 +31,12 @@ template <typename T> T number(const std::string_view value, const char *message
 }
 
 #if defined(__APPLE__)
-bool live_route(Options &result, Provided &provided, std::string_view key, std::string_view value) {
+struct Argument {
+  std::string_view key, value;
+};
+
+bool live_route(Options &result, Provided &provided, const Argument argument) {
+  const auto [key, value] = argument;
   if (key == "--midi-source" && !result.midi_source) {
     result.midi_source = number<std::int32_t>(value, "--midi-source requires a signed native ID");
     return true;
@@ -85,7 +90,7 @@ Options options(const std::span<const char *const> arguments) {
     const std::string_view value(arguments[index]);
     if (value.empty()) { throw std::invalid_argument("Empty option value"); }
 #if defined(__APPLE__)
-    if (live_route(result, provided, key, value)) { continue; }
+    if (live_route(result, provided, {.key = key, .value = value})) { continue; }
 #endif
     if (key == "--profile" && !provided.profile) {
       provided.profile = true;
