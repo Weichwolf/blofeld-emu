@@ -20,6 +20,12 @@
 #include "llvm/ExecutionEngine/Orc/CompileUtils.h"
 #include "llvm/ExecutionEngine/Orc/IRCompileLayer.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
+#if defined(__APPLE__)
+#include "llvm/ExecutionEngine/JITSymbol.h"
+#include "llvm/ExecutionEngine/Orc/Core.h"
+#include "llvm/ExecutionEngine/Orc/Layer.h"
+#include "llvm/ExecutionEngine/Orc/ObjectFileInterface.h"
+#endif
 #include "llvm/IR/Module.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/MemoryBuffer.h"
@@ -97,6 +103,39 @@ void dispose(LLVMOrcLLJITRef jit) noexcept {
 
 llvm::orc::LLJIT &native(LLVMOrcLLJITRef jit) {
   return *reinterpret_cast<llvm::orc::LLJIT *>(jit);
+}
+
+void add_cached_object(LLVMOrcLLJITRef jit, Buffer object) {
+#if defined(__APPLE__)
+  auto &owner = native(jit);
+  auto &session = owner.getExecutionSession();
+  auto &dylib = owner.getMainJITDylib();
+  auto buffer = std::unique_ptr<llvm::MemoryBuffer>(llvm::unwrap(object.release()));
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored                                                                   \
+    "-Wdeprecated-declarations" // LLVM 19 Expected uses std::aligned_union.
+  auto interface = llvm::orc::getObjectFileInterface(session, buffer->getMemBufferRef());
+#pragma clang diagnostic pop
+  if (!interface) { checked(llvm::wrap(interface.takeError())); }
+  // LLVM 19's generic platform mangles its initializer names twice on Mach-O.
+  // Give the cache loader the single-mangled names that the platform discovers.
+  llvm::orc::SymbolAliasMap aliases;
+  for (const auto *prefix : {"__orc_init_func.", "__orc_deinit_func."}) {
+    const auto name = owner.mangle(std::string(prefix) + module_name);
+    auto expected = session.intern(name);
+    auto actual = session.intern('_' + name);
+    if (interface->SymbolFlags.contains(actual) && !interface->SymbolFlags.contains(expected)) {
+      aliases.try_emplace(std::move(expected), std::move(actual), llvm::JITSymbolFlags::Callable);
+    }
+  }
+  if (!aliases.empty()) {
+    checked(llvm::wrap(dylib.define(llvm::orc::symbolAliases(std::move(aliases)))));
+  }
+  checked(
+      llvm::wrap(owner.getObjLinkingLayer().add(dylib, std::move(buffer), std::move(*interface))));
+#else
+  checked(LLVMOrcLLJITAddObjectFile(jit, LLVMOrcLLJITGetMainJITDylib(jit), object.release()));
+#endif
 }
 
 void platform(LLVMOrcLLJITBuilderRef builder,
@@ -249,8 +288,7 @@ Code::Code(const std::span<const Module> modules,
   const bool compiled = !object;
   if (object) {
     impl_->open(nullptr, bindings, memory, false);
-    checked(LLVMOrcLLJITAddObjectFile(
-        impl_->jit.get(), LLVMOrcLLJITGetMainJITDylib(impl_->jit.get()), object.release()));
+    add_cached_object(impl_->jit.get(), std::move(object));
   } else {
     if (preparation == Preparation::load_only) {
       throw std::runtime_error(
