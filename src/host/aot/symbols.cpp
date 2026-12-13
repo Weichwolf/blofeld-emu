@@ -5,6 +5,12 @@
 #include "llvm-c/Support.h"
 #include "llvm-c/Types.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#if defined(__APPLE__)
+#include "llvm/ADT/APInt.h"
+#include "llvm/IR/Constants.h"
+#include "llvm/IR/Value.h"
+#include "llvm/Support/Casting.h"
+#endif
 
 #include <cstddef>
 #include <stdexcept>
@@ -27,6 +33,18 @@ void symbol(LLVMValueRef value, const Imports &imports) {
   if (LLVMSearchForAddressOfSymbol(text.c_str()) == nullptr) {
     throw std::invalid_argument("AOT unresolved native symbol: " + text);
   }
+}
+
+bool absolute_address(LLVMValueRef address) {
+  if (LLVMIsConstant(address) == 0 || LLVMIsNull(address) != 0) { return false; }
+#if defined(__APPLE__)
+  // libc++ uses alignment-sized sentinel pointers inside Mach-O's unmapped page zero.
+  if (const auto *integer = llvm::dyn_cast<llvm::ConstantInt>(llvm::unwrap(address))) {
+    constexpr unsigned low_page_bytes = 4096;
+    return !integer->getValue().ult(low_page_bytes);
+  }
+#endif
+  return true;
 }
 }
 
@@ -64,11 +82,8 @@ void validate_symbols(LLVMModuleRef module, const Imports &imports) {
     const bool cast =
         (LLVMIsAConstantExpr(value) != nullptr && LLVMGetConstOpcode(value) == LLVMIntToPtr) ||
         (LLVMIsAInstruction(value) != nullptr && LLVMGetInstructionOpcode(value) == LLVMIntToPtr);
-    if (cast) {
-      auto *address = LLVMGetOperand(value, 0);
-      if (LLVMIsConstant(address) != 0 && LLVMIsNull(address) == 0) {
-        throw std::invalid_argument("AOT input embeds an absolute host pointer");
-      }
+    if (cast && absolute_address(LLVMGetOperand(value, 0))) {
+      throw std::invalid_argument("AOT input embeds an absolute host pointer");
     }
     for (int operand = 0; operand < LLVMGetNumOperands(value); ++operand) {
       pending.push_back(LLVMGetOperand(value, static_cast<unsigned>(operand)));

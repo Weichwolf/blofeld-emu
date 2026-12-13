@@ -7,10 +7,15 @@
 #include "llvm-c/TargetMachine.h"
 #include "llvm-c/Transforms/PassBuilder.h"
 #include "llvm-c/Types.h"
-#include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalValue.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Transforms/IPO/Internalize.h"
+
+#if defined(__linux__) && defined(__x86_64__) && defined(NDEBUG) &&                                \
+    !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer) &&                       \
+    !__has_feature(undefined_behavior_sanitizer)
+#include "llvm/IR/Function.h"
+#endif
 
 #include <stdexcept>
 #if __has_feature(address_sanitizer)
